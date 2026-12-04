@@ -1,0 +1,6 @@
+{
+  "name": "WellCraft DWOP",
+  "description": "Drilling Well On Paper (DWOP) presentation builder that synthesizes well design files, BHAs, A4 plots, engineering analyses, pre-well plans, and anti-collision and magnetic reports into structured PowerPoint decks.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
