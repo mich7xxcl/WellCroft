@@ -37,6 +37,7 @@ interface DocumentSnipperModalProps {
   activeSlideIndex?: number;
   onClose: () => void;
   onSaveSnip: (snipDoc: UploadedEngineeringDoc, targetSlideIndex?: number) => void;
+  onUpdateSnip?: (snipId: string, patch: { name?: string; category?: DocCategory }) => void;
   onDeleteSnip?: (snipId: string) => void;
   onAttachExistingSnip?: (snipDoc: UploadedEngineeringDoc, targetSlideIndex: number) => void;
 }
@@ -119,6 +120,7 @@ export const DocumentSnipperModal: React.FC<DocumentSnipperModalProps> = ({
   activeSlideIndex = 0,
   onClose,
   onSaveSnip,
+  onUpdateSnip,
   onDeleteSnip,
   onAttachExistingSnip,
 }) => {
@@ -134,6 +136,8 @@ export const DocumentSnipperModal: React.FC<DocumentSnipperModalProps> = ({
   const [selection, setSelection] = useState<PixelRect | null>(null);
   const [dragStart, setDragStart] = useState<{ x: number; y: number } | null>(null);
   const [croppedPreviewUrl, setCroppedPreviewUrl] = useState<string>('');
+  const [activeSnipId, setActiveSnipId] = useState<string | null>(null);
+  const [activeTagSuffix, setActiveTagSuffix] = useState<string | undefined>(undefined);
 
   const [snipName, setSnipName] = useState('');
   const [snipCategory, setSnipCategory] = useState<DocCategory>('bha_bit');
@@ -142,6 +146,7 @@ export const DocumentSnipperModal: React.FC<DocumentSnipperModalProps> = ({
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
   const wasOpenRef = useRef(false);
+  const namePatchTimerRef = useRef<number | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const pdfDocRef = useRef<pdfjsLib.PDFDocumentProxy | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -199,6 +204,8 @@ export const DocumentSnipperModal: React.FC<DocumentSnipperModalProps> = ({
     setPageNum(1);
     setSelection(null);
     setCroppedPreviewUrl('');
+    setActiveSnipId(null);
+    setActiveTagSuffix(undefined);
     setRenderError(null);
     setSessionSavedCount(0);
     setSavedNotice(null);
@@ -241,6 +248,8 @@ export const DocumentSnipperModal: React.FC<DocumentSnipperModalProps> = ({
     setPageNum(1);
     setSelection(null);
     setCroppedPreviewUrl('');
+    setActiveSnipId(null);
+    setActiveTagSuffix(undefined);
     setRenderError(null);
     setSnipCategory(doc.category);
     setSnipName(buildDefaultSnipName(doc, 1));
@@ -315,6 +324,7 @@ export const DocumentSnipperModal: React.FC<DocumentSnipperModalProps> = ({
       setRenderError(null);
       setSelection(null);
       setCroppedPreviewUrl('');
+      setActiveSnipId(null);
 
       try {
         if (activeDoc.isPdf) {
@@ -413,6 +423,48 @@ export const DocumentSnipperModal: React.FC<DocumentSnipperModalProps> = ({
     return { x, y };
   };
 
+  const createAndAutoSaveSnip = (croppedUrl: string) => {
+    if (!croppedUrl || !activeDoc) return;
+    const rawDesired = activeSnipId
+      ? incrementSuggestedBase(snipName.trim() || buildDefaultSnipName(activeDoc, pageNum, activeTagSuffix))
+      : snipName.trim() || buildDefaultSnipName(activeDoc, pageNum, activeTagSuffix);
+    const desiredBase = rawDesired.replace(/\.png$/i, '');
+    const finalName = ensureUniqueSnipFilename(desiredBase, allSavedSnips);
+    const base64Data = croppedUrl.includes(',') ? croppedUrl.split(',')[1] : croppedUrl;
+
+    const snipDoc: UploadedEngineeringDoc = {
+      id: `snip-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      name: finalName,
+      category: snipCategory,
+      mimeType: 'image/png',
+      size: Math.round((base64Data.length * 3) / 4),
+      isImage: true,
+      isPdf: false,
+      base64Data,
+      previewUrl: croppedUrl,
+      isSnip: true,
+      sourceDocName: activeDoc.name,
+      sourcePage: activeDoc.isPdf ? pageNum : undefined,
+    };
+
+    const resolvedSlideIdx =
+      mode === 'studio' && typeof targetSlideChoice === 'number'
+        ? targetSlideChoice
+        : undefined;
+
+    onSaveSnip(snipDoc, resolvedSlideIdx);
+    setActiveSnipId(snipDoc.id);
+    setCroppedPreviewUrl(croppedUrl);
+    setSelection(null);
+    setSessionSavedCount((c) => c + 1);
+    setSnipName(finalName.replace(/\.png$/i, ''));
+    setSavedNotice(
+      resolvedSlideIdx !== undefined
+        ? `Auto-saved "${finalName}" & attached to Slide ${resolvedSlideIdx + 1}. Drag another region anytime.`
+        : `Auto-saved "${finalName}" to Snip Library. Drag another region or switch pages.`
+    );
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (isRendering || !canvasDims.w) return;
     const pt = getCanvasPoint(e);
@@ -420,7 +472,6 @@ export const DocumentSnipperModal: React.FC<DocumentSnipperModalProps> = ({
     e.currentTarget.setPointerCapture(e.pointerId);
     setDragStart(pt);
     setSelection({ x: pt.x, y: pt.y, w: 0, h: 0 });
-    setCroppedPreviewUrl('');
     setSavedNotice(null);
   };
 
@@ -437,23 +488,35 @@ export const DocumentSnipperModal: React.FC<DocumentSnipperModalProps> = ({
     setSelection(next);
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!dragStart) return;
+    const endPt = getCanvasPoint(e);
+    const finalRect: PixelRect | null = endPt
+      ? {
+          x: Math.min(dragStart.x, endPt.x),
+          y: Math.min(dragStart.y, endPt.y),
+          w: Math.abs(endPt.x - dragStart.x),
+          h: Math.abs(endPt.y - dragStart.y),
+        }
+      : selection;
     setDragStart(null);
-    if (selection && selection.w >= 16 && selection.h >= 16) {
-      setCroppedPreviewUrl(computeCroppedDataUrl(selection));
-    } else {
-      setSelection(null);
-      setCroppedPreviewUrl('');
+    if (finalRect && finalRect.w >= 16 && finalRect.h >= 16) {
+      const croppedUrl = computeCroppedDataUrl(finalRect);
+      if (croppedUrl) {
+        createAndAutoSaveSnip(croppedUrl);
+        return;
+      }
     }
+    setSelection(null);
   };
 
   const handleSnipWholePage = () => {
     if (!canvasDims.w || !canvasDims.h) return;
     const fullRect: PixelRect = { x: 0, y: 0, w: canvasDims.w, h: canvasDims.h };
-    setSelection(fullRect);
-    setCroppedPreviewUrl(computeCroppedDataUrl(fullRect));
-    setSavedNotice(null);
+    const croppedUrl = computeCroppedDataUrl(fullRect);
+    if (croppedUrl) {
+      createAndAutoSaveSnip(croppedUrl);
+    }
   };
 
   const handleUploadLocalFile = async (files: FileList | null) => {
@@ -496,52 +559,37 @@ export const DocumentSnipperModal: React.FC<DocumentSnipperModalProps> = ({
     handleSelectSourceDoc(newDoc);
   };
 
-  const handleCommitSnip = (closeAfter: boolean) => {
-    if (!croppedPreviewUrl || !activeDoc) return;
-    const desiredBase = (snipName.trim() || buildDefaultSnipName(activeDoc, pageNum))
-      .replace(/\.png$/i, '');
-    const finalName = ensureUniqueSnipFilename(desiredBase, allSavedSnips);
-    const base64Data = croppedPreviewUrl.includes(',')
-      ? croppedPreviewUrl.split(',')[1]
-      : croppedPreviewUrl;
-
-    const snipDoc: UploadedEngineeringDoc = {
-      id: `snip-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      name: finalName,
-      category: snipCategory,
-      mimeType: 'image/png',
-      size: Math.round((base64Data.length * 3) / 4),
-      isImage: true,
-      isPdf: false,
-      base64Data,
-      previewUrl: croppedPreviewUrl,
-      isSnip: true,
-      sourceDocName: activeDoc.name,
-      sourcePage: activeDoc.isPdf ? pageNum : undefined,
-    };
-
-    const resolvedSlideIdx =
-      mode === 'studio' && typeof targetSlideChoice === 'number'
-        ? targetSlideChoice
-        : undefined;
-
-    onSaveSnip(snipDoc, resolvedSlideIdx);
-
-    if (closeAfter) {
-      onClose();
-      return;
+  const handleRenameSnipChange = (nextVal: string) => {
+    setSnipName(nextVal);
+    if (!activeSnipId || !onUpdateSnip) return;
+    if (namePatchTimerRef.current) {
+      window.clearTimeout(namePatchTimerRef.current);
     }
+    const targetId = activeSnipId;
+    namePatchTimerRef.current = window.setTimeout(() => {
+      if (nextVal.trim()) {
+        onUpdateSnip(targetId, { name: nextVal.trim() });
+      }
+    }, 250);
+  };
 
-    // Stay open for multi-snip capture: clear selection, advance suggested name, confirm save
-    setSelection(null);
+  const handleCategoryChange = (nextCat: DocCategory) => {
+    setSnipCategory(nextCat);
+    if (activeSnipId && onUpdateSnip) {
+      onUpdateSnip(activeSnipId, { category: nextCat });
+      setSavedNotice('Updated saved snip discipline.');
+    }
+  };
+
+  const handleDiscardActiveSnip = () => {
+    if (activeSnipId && onDeleteSnip) {
+      onDeleteSnip(activeSnipId);
+      setSessionSavedCount((c) => Math.max(0, c - 1));
+      setSavedNotice('Removed last snip. Drag a new region when ready.');
+    }
+    setActiveSnipId(null);
     setCroppedPreviewUrl('');
-    setSessionSavedCount((c) => c + 1);
-    setSnipName(incrementSuggestedBase(finalName));
-    setSavedNotice(
-      resolvedSlideIdx !== undefined
-        ? `Saved "${finalName}" & embedded on Slide ${resolvedSlideIdx + 1}. Drag another region to continue.`
-        : `Saved "${finalName}" to Snip Library. Drag another region or switch pages.`
-    );
+    setSelection(null);
   };
 
   if (!isOpen) return null;
@@ -642,7 +690,8 @@ export const DocumentSnipperModal: React.FC<DocumentSnipperModalProps> = ({
                       onClick={() => {
                         const next = Math.max(1, pageNum - 1);
                         setPageNum(next);
-                        setSnipName(buildDefaultSnipName(activeDoc, next));
+                        setActiveSnipId(null);
+                        setSnipName(buildDefaultSnipName(activeDoc, next, activeTagSuffix));
                       }}
                       className="p-1 text-slate-600 hover:text-slate-900 disabled:opacity-40 cursor-pointer"
                       aria-label="Previous PDF page"
@@ -658,7 +707,8 @@ export const DocumentSnipperModal: React.FC<DocumentSnipperModalProps> = ({
                       onClick={() => {
                         const next = Math.min(totalPages, pageNum + 1);
                         setPageNum(next);
-                        setSnipName(buildDefaultSnipName(activeDoc, next));
+                        setActiveSnipId(null);
+                        setSnipName(buildDefaultSnipName(activeDoc, next, activeTagSuffix));
                       }}
                       className="p-1 text-slate-600 hover:text-slate-900 disabled:opacity-40 cursor-pointer"
                       aria-label="Next PDF page"
@@ -675,22 +725,8 @@ export const DocumentSnipperModal: React.FC<DocumentSnipperModalProps> = ({
                   className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
                 >
                   <Maximize2 className="w-3.5 h-3.5" />
-                  <span>Full Page</span>
+                  <span>Snip Full Page</span>
                 </button>
-
-                {selection && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelection(null);
-                      setCroppedPreviewUrl('');
-                    }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-300 rounded hover:bg-slate-50 cursor-pointer"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>Reset</span>
-                  </button>
-                )}
               </div>
             </div>
 
@@ -773,9 +809,21 @@ export const DocumentSnipperModal: React.FC<DocumentSnipperModalProps> = ({
               )}
 
               <div>
-                <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wide">
-                  Active Snip Preview
-                </h3>
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wide">
+                    {activeSnipId ? 'Last Auto-Saved Snip' : 'Snip Preview'}
+                  </h3>
+                  {activeSnipId && onDeleteSnip && (
+                    <button
+                      type="button"
+                      onClick={handleDiscardActiveSnip}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-red-600 hover:text-red-800 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Discard & Redo</span>
+                    </button>
+                  )}
+                </div>
                 <div className="mt-1.5 h-36 border border-slate-200 rounded bg-slate-50 flex items-center justify-center p-2 overflow-hidden">
                   {croppedPreviewUrl ? (
                     <img
@@ -787,7 +835,7 @@ export const DocumentSnipperModal: React.FC<DocumentSnipperModalProps> = ({
                     <div className="text-center px-4">
                       <Crop className="w-5 h-5 text-slate-400 mx-auto mb-1" />
                       <p className="text-xs text-slate-500">
-                        Click and drag across the document on the left to capture a region.
+                        Click and drag across the document on the left — each snip saves automatically on release.
                       </p>
                     </div>
                   )}
@@ -817,8 +865,18 @@ export const DocumentSnipperModal: React.FC<DocumentSnipperModalProps> = ({
                       key={preset.label}
                       type="button"
                       onClick={() => {
+                        setActiveTagSuffix(preset.suffix);
                         setSnipCategory(preset.category);
-                        setSnipName(buildDefaultSnipName(activeDoc, pageNum, preset.suffix));
+                        const suggested = buildDefaultSnipName(activeDoc, pageNum, preset.suffix);
+                        const uniqueBase = ensureUniqueSnipFilename(suggested, allSavedSnips).replace(/\.png$/i, '');
+                        setSnipName(uniqueBase);
+                        if (activeSnipId && onUpdateSnip) {
+                          onUpdateSnip(activeSnipId, {
+                            name: uniqueBase,
+                            category: preset.category,
+                          });
+                          setSavedNotice(`Updated snip tag to ${preset.label}.`);
+                        }
                       }}
                       className={`px-2 py-1 text-[11px] font-medium rounded border transition-colors cursor-pointer ${
                         snipCategory === preset.category && snipName.includes(preset.suffix)
@@ -840,7 +898,7 @@ export const DocumentSnipperModal: React.FC<DocumentSnipperModalProps> = ({
                   <input
                     type="text"
                     value={snipName}
-                    onChange={(e) => setSnipName(e.target.value)}
+                    onChange={(e) => handleRenameSnipChange(e.target.value)}
                     placeholder="e.g. 12_25_AutoTrak_BHA_Snip"
                     className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded focus:outline-none focus:border-blue-700"
                   />
@@ -852,7 +910,7 @@ export const DocumentSnipperModal: React.FC<DocumentSnipperModalProps> = ({
                   </label>
                   <select
                     value={snipCategory}
-                    onChange={(e) => setSnipCategory(e.target.value as DocCategory)}
+                    onChange={(e) => handleCategoryChange(e.target.value as DocCategory)}
                     className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white focus:outline-none focus:border-blue-700"
                   >
                     {(Object.keys(DOC_CATEGORY_META) as DocCategory[]).map((cat) => (
@@ -872,7 +930,21 @@ export const DocumentSnipperModal: React.FC<DocumentSnipperModalProps> = ({
                       value={targetSlideChoice}
                       onChange={(e) => {
                         const val = e.target.value;
-                        setTargetSlideChoice(val === 'library' ? 'library' : Number(val));
+                        const nextChoice = val === 'library' ? 'library' : Number(val);
+                        setTargetSlideChoice(nextChoice);
+                        if (
+                          typeof nextChoice === 'number' &&
+                          activeSnipId &&
+                          onAttachExistingSnip
+                        ) {
+                          const currentSnip = allSavedSnips.find((s) => s.id === activeSnipId);
+                          if (currentSnip) {
+                            onAttachExistingSnip(currentSnip, nextChoice);
+                            setSavedNotice(
+                              `Attached "${currentSnip.name}" to Slide ${nextChoice + 1}.`
+                            );
+                          }
+                        }
                       }}
                       className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white focus:outline-none focus:border-blue-700"
                     >
@@ -904,99 +976,100 @@ export const DocumentSnipperModal: React.FC<DocumentSnipperModalProps> = ({
                   </p>
                 ) : (
                   <div className="space-y-1.5 max-h-40 overflow-y-auto pr-0.5">
-                    {allSavedSnips.map((s) => (
-                      <div
-                        key={s.id}
-                        className="flex items-center gap-2 p-1.5 border border-slate-200 rounded bg-slate-50/70"
-                      >
-                        <img
-                          src={
-                            s.previewUrl ||
-                            (s.base64Data
-                              ? s.base64Data.startsWith('data:')
-                                ? s.base64Data
-                                : `data:${s.mimeType || 'image/png'};base64,${s.base64Data}`
-                              : '')
-                          }
-                          alt={s.name}
-                          className="w-11 h-8 object-contain bg-white border border-slate-200 rounded-xs shrink-0"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="text-[11px] font-semibold text-slate-900 truncate">
-                            {s.name}
+                    {allSavedSnips.map((s) => {
+                      const imgSrc =
+                        s.previewUrl ||
+                        (s.base64Data
+                          ? s.base64Data.startsWith('data:')
+                            ? s.base64Data
+                            : `data:${s.mimeType || 'image/png'};base64,${s.base64Data}`
+                          : '');
+                      const isActiveSnip = s.id === activeSnipId;
+                      return (
+                        <div
+                          key={s.id}
+                          onClick={() => {
+                            setActiveSnipId(s.id);
+                            setCroppedPreviewUrl(imgSrc);
+                            setSnipName(s.name.replace(/\.png$/i, ''));
+                            setSnipCategory(s.category);
+                            setSavedNotice(null);
+                          }}
+                          className={`flex items-center gap-2 p-1.5 border rounded cursor-pointer transition-colors ${
+                            isActiveSnip
+                              ? 'border-blue-500 bg-blue-50/70'
+                              : 'border-slate-200 bg-slate-50/70 hover:bg-slate-100/70'
+                          }`}
+                        >
+                          <img
+                            src={imgSrc}
+                            alt={s.name}
+                            className="w-11 h-8 object-contain bg-white border border-slate-200 rounded-xs shrink-0"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[11px] font-semibold text-slate-900 truncate">
+                              {s.name}
+                            </div>
+                            <div className="text-[10px] text-slate-500 truncate">
+                              {DOC_CATEGORY_META[s.category]?.shortLabel || s.category}
+                              {s.sourcePage ? ` · p.${s.sourcePage}` : ''}
+                            </div>
                           </div>
-                          <div className="text-[10px] text-slate-500 truncate">
-                            {DOC_CATEGORY_META[s.category]?.shortLabel || s.category}
-                            {s.sourcePage ? ` · p.${s.sourcePage}` : ''}
-                          </div>
-                        </div>
-                        {mode === 'studio' &&
-                          typeof targetSlideChoice === 'number' &&
-                          onAttachExistingSnip && (
+                          {mode === 'studio' &&
+                            typeof targetSlideChoice === 'number' &&
+                            onAttachExistingSnip && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onAttachExistingSnip(s, targetSlideChoice);
+                                  setSavedNotice(
+                                    `Attached "${s.name}" to Slide ${targetSlideChoice + 1}.`
+                                  );
+                                }}
+                                title={`Embed onto Slide ${targetSlideChoice + 1}`}
+                                className="px-2 py-1 text-[10px] font-semibold text-blue-700 bg-white border border-blue-200 hover:bg-blue-50 rounded shrink-0 cursor-pointer"
+                              >
+                                Embed
+                              </button>
+                            )}
+                          {onDeleteSnip && (
                             <button
                               type="button"
-                              onClick={() => {
-                                onAttachExistingSnip(s, targetSlideChoice);
-                                setSavedNotice(
-                                  `Attached "${s.name}" to Slide ${targetSlideChoice + 1}.`
-                                );
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onDeleteSnip(s.id);
+                                if (s.id === activeSnipId) {
+                                  setActiveSnipId(null);
+                                  setCroppedPreviewUrl('');
+                                }
                               }}
-                              title={`Embed onto Slide ${targetSlideChoice + 1}`}
-                              className="px-2 py-1 text-[10px] font-semibold text-blue-700 bg-white border border-blue-200 hover:bg-blue-50 rounded shrink-0 cursor-pointer"
+                              aria-label={`Delete ${s.name}`}
+                              className="p-1 text-slate-400 hover:text-red-600 shrink-0 cursor-pointer"
                             >
-                              Embed
+                              <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           )}
-                        {onDeleteSnip && (
-                          <button
-                            type="button"
-                            onClick={() => onDeleteSnip(s.id)}
-                            aria-label={`Delete ${s.name}`}
-                            className="p-1 text-slate-400 hover:text-red-600 shrink-0 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    ))}
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
             </div>
 
             {/* Footer Action Buttons */}
-            <div className="pt-3 border-t border-slate-200 flex items-center justify-end gap-2 shrink-0">
-              {croppedPreviewUrl ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => handleCommitSnip(true)}
-                    className="px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50 cursor-pointer whitespace-nowrap"
-                  >
-                    Save & Done
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleCommitSnip(false)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded bg-blue-700 text-white hover:bg-blue-800 cursor-pointer whitespace-nowrap"
-                  >
-                    <Scissors className="w-3.5 h-3.5" />
-                    <span>
-                      {mode === 'studio' && typeof targetSlideChoice === 'number'
-                        ? `Save to Slide ${targetSlideChoice + 1} & Next`
-                        : 'Save & Snip Another'}
-                    </span>
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50 cursor-pointer"
-                >
-                  {sessionSavedCount > 0 ? `Done (${sessionSavedCount} Saved)` : 'Close'}
-                </button>
-              )}
+            <div className="pt-3 border-t border-slate-200 flex items-center justify-between gap-2 shrink-0">
+              <span className="text-[11px] text-slate-500">
+                Drag another box anytime to capture more snips.
+              </span>
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded cursor-pointer whitespace-nowrap"
+              >
+                {sessionSavedCount > 0 ? `Done (${sessionSavedCount} Saved)` : 'Done'}
+              </button>
             </div>
           </div>
         </div>

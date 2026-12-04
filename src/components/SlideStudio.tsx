@@ -40,6 +40,7 @@ interface SlideStudioProps {
   onDeleteSlide: (idx: number) => void;
   onAddBlankSlide: () => void;
   onSaveSnip: (snipDoc: UploadedEngineeringDoc, targetSlideIdx?: number) => void;
+  onUpdateSnip?: (snipId: string, patch: { name?: string; category?: DocCategory }) => void;
   onDeleteSnip: (snipId: string) => void;
   onAttachExistingSnip: (snipDoc: UploadedEngineeringDoc, targetSlideIdx: number) => void;
   onRefineSlideWithAi: (idx: number, instruction: string) => Promise<void>;
@@ -76,6 +77,7 @@ export const SlideStudio: React.FC<SlideStudioProps> = ({
   onDeleteSlide,
   onAddBlankSlide,
   onSaveSnip,
+  onUpdateSnip,
   onDeleteSnip,
   onAttachExistingSnip,
   onRefineSlideWithAi,
@@ -519,6 +521,7 @@ export const SlideStudio: React.FC<SlideStudioProps> = ({
         activeSlideIndex={safeIndex}
         onClose={() => setSnipModalOpen(false)}
         onSaveSnip={onSaveSnip}
+        onUpdateSnip={onUpdateSnip}
         onDeleteSnip={onDeleteSnip}
         onAttachExistingSnip={onAttachExistingSnip}
       />

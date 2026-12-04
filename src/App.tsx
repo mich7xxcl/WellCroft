@@ -759,6 +759,52 @@ export default function App() {
     setNoticeMessage(`Embedded "${snipDoc.name}" on Slide ${targetSlideIdx + 1}.`);
   };
 
+  const handleUpdateSnip = (
+    snipId: string,
+    patch: { name?: string; category?: DocCategory }
+  ) => {
+    const cleanName = patch.name?.trim();
+    const updater = (doc: UploadedEngineeringDoc): UploadedEngineeringDoc => {
+      if (doc.id !== snipId) return doc;
+      const nextName = cleanName
+        ? cleanName.toLowerCase().endsWith('.png')
+          ? cleanName
+          : `${cleanName}.png`
+        : doc.name;
+      return {
+        ...doc,
+        name: nextName,
+        category: patch.category || doc.category,
+      };
+    };
+
+    const nextDocs = documents.map(updater);
+    setDocuments(nextDocs);
+    setSavedSnips((prev) => prev.map(updater));
+
+    const bodyPatch: { name?: string; category?: DocCategory } = {};
+    if (cleanName) {
+      bodyPatch.name = cleanName.toLowerCase().endsWith('.png')
+        ? cleanName
+        : `${cleanName}.png`;
+    }
+    if (patch.category) {
+      bodyPatch.category = patch.category;
+    }
+
+    void fetch(`/api/snips/${encodeURIComponent(snipId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(bodyPatch),
+    }).catch(() => {});
+
+    if (activeRegisterId) {
+      void persistRegisterPatch(activeRegisterId, {
+        visualAssets: docsToVisualAssets(nextDocs),
+      });
+    }
+  };
+
   const handleDeleteSnip = (snipId: string) => {
     const nextDocs = documents.filter((d) => d.id !== snipId);
     setDocuments(nextDocs);
@@ -935,6 +981,7 @@ export default function App() {
             onRemoveDocument={handleRemoveDocument}
             onUpdateDocumentCategory={handleUpdateDocumentCategory}
             onSaveSnip={(snipDoc) => handleSaveSnip(snipDoc)}
+            onUpdateSnip={handleUpdateSnip}
             onDeleteSnip={handleDeleteSnip}
             onUpdateSettings={handleUpdateSettings}
             onUploadCompanyTemplate={handleUploadCompanyTemplate}
@@ -963,6 +1010,7 @@ export default function App() {
             onDeleteSlide={handleDeleteSlide}
             onAddBlankSlide={handleAddBlankSlide}
             onSaveSnip={handleSaveSnip}
+            onUpdateSnip={handleUpdateSnip}
             onDeleteSnip={handleDeleteSnip}
             onAttachExistingSnip={handleAttachExistingSnip}
             onRefineSlideWithAi={handleRefineSlideWithAi}

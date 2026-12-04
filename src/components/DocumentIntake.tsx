@@ -34,6 +34,7 @@ interface DocumentIntakeProps {
   onRemoveDocument: (id: string) => void;
   onUpdateDocumentCategory: (id: string, category: DocCategory) => void;
   onSaveSnip: (snipDoc: UploadedEngineeringDoc) => void;
+  onUpdateSnip?: (snipId: string, patch: { name?: string; category?: DocCategory }) => void;
   onDeleteSnip: (snipId: string) => void;
   onUpdateSettings: (partial: Partial<DwopProjectSettings>) => void;
   onUploadCompanyTemplate: (file: File) => Promise<void>;
@@ -175,6 +176,7 @@ export const DocumentIntake: React.FC<DocumentIntakeProps> = ({
   onRemoveDocument,
   onUpdateDocumentCategory,
   onSaveSnip,
+  onUpdateSnip,
   onDeleteSnip,
   onUpdateSettings,
   onUploadCompanyTemplate,
@@ -876,6 +878,7 @@ export const DocumentIntake: React.FC<DocumentIntakeProps> = ({
         mode="intake"
         onClose={() => setSnipModalOpen(false)}
         onSaveSnip={(snipDoc) => onSaveSnip(snipDoc)}
+        onUpdateSnip={onUpdateSnip}
         onDeleteSnip={onDeleteSnip}
       />
     </div>
